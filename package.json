@@ -41,7 +41,8 @@
     "test:unit": "vitest run --project unit",
     "test:props": "vitest run --project properties",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "bench": "npm run build && node --expose-gc scripts/bench.mjs"
   },
   "repository": {
     "type": "git",

@@ -121,6 +121,7 @@ Works as [`pipeline`](https://nodejs.org/api/stream.html#streampipelinesource-tr
 # Development
 
 - `npm test` runs everything; `npm run test:unit` runs the unit tests and `npm run test:props` the [Hegel](https://github.com/hegeldev/hegel) property tests.
+- `npm run bench` builds the package and times routing against a hand-written router (`-- --quick` for a fast look, `--filter <regex>`, `--save <file>` and `--compare <file>` to track changes).
 - The property tests use Hegel's derandomized `ci` profile on CI. A nightly workflow runs them with 2000 random cases each (`PROPERTY_TESTS=nightly`).
 
 # License
