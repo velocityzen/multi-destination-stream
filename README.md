@@ -121,11 +121,30 @@ Destinations stay open until the input ends, one per id. With many ids, mind ope
 
 Works as [`pipeline`](https://nodejs.org/api/stream.html#streampipelinesource-transforms-destination-options) from `node:stream/promises`, and resolves with every chunk the last stage outputs, in order. A stage is a Duplex or Transform stream, an async generator function or a web `TransformStream`. The last argument is taken as `pipeline`'s options when it's a plain object, such as `{ signal }`.
 
+# Upgrading from 1.x
+
+- Use Node 22 or later.
+- Import the package by name. Paths inside it, such as `multi-destination-stream/build/index.js`, no longer resolve.
+- Handle errors. 1.x swallowed them outside `pipeline()`; now an error with no `'error'` listener is an uncaught exception.
+- Stop passing `write`, `writev`, `final`, `read`, `destroy`, `construct` or `allowHalfOpen` in the options: the stream ignores them, and the types no longer accept them.
+- Write only strings, `Buffer`s, `Uint8Array`s, numbers, bigints and booleans to byte-mode destinations. Anything else fails the stream with a `TypeError`.
+
+Completion, backpressure and errors changed too; the sections above describe how they work now.
+
 # Development
 
 - `npm test` runs everything; `npm run test:unit` runs the unit tests and `npm run test:props` the [Hegel](https://github.com/hegeldev/hegel) property tests.
 - `npm run bench` builds the package and times routing against a hand-written router (`-- --quick` for a fast look, `--filter <regex>`, `--save <file>` and `--compare <file>` to track changes).
 - The property tests use Hegel's derandomized `ci` profile on CI. A nightly workflow runs them with 2000 random cases each (`PROPERTY_TESTS=nightly`).
+
+### Releasing
+
+1. Write the notes for the release in `RELEASE.md` and commit them. They become the GitHub release's notes, so write them for users: what changed, and what to do about it.
+2. Run `npm run release` on `main`. It runs the tests, lint, build and package checks. Then [release-it](https://github.com/release-it/release-it) asks for the version, commits and tags it, pushes, publishes to npm and creates the GitHub release.
+
+- The release stops before changing anything when `RELEASE.md` is missing, empty or unchanged since the last tag, or when the branch isn't `main`.
+- With a `GITHUB_TOKEN` that has `repo` scope, the GitHub release is created through the API (`GITHUB_TOKEN=$(gh auth token) npm run release` uses the GitHub CLI's token). Without one, release-it opens GitHub's new-release page with the notes filled in.
+- `npx release-it --dry-run` previews the version, the changelog and the notes without changing anything or running the checks.
 
 # License
 
