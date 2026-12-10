@@ -5,17 +5,20 @@ import { describe, expect, test } from "vitest";
 import { createMultiDestinationStream } from "../../lib/index.js";
 import {
   type Delay,
-  after,
   check,
-  delays,
+  cycle,
+  delayPatterns,
+  drawStreamOptions,
+  highWaterMarks,
   tick,
   withDeadline,
 } from "./support.js";
 
-// Property 4 of MM-1263: whatever the consumer's pace, the stream's output
-// buffer never holds more than its high-water mark plus one chunk per readable
-// destination, and every chunk the destinations produce is delivered once,
-// in order per destination.
+// Property 4 of MM-1263: whatever the consumer's pace, the high-water marks
+// and how fast each producer answers, the stream's output buffer never holds
+// more than its readable high-water mark plus one chunk per readable
+// destination, and every chunk the destinations produce is delivered once, in
+// order per destination.
 
 interface Produced {
   id: number;
@@ -26,10 +29,11 @@ interface Produced {
 function producer(
   id: number,
   count: number,
-  highWaterMark: number,
-  delay: Delay,
+  highWaterMark: number | undefined,
+  delays: Delay[],
 ): Duplex {
   let n = 0;
+  const wait = cycle(delays);
   return new Duplex({
     objectMode: true,
     highWaterMark,
@@ -37,7 +41,7 @@ function producer(
       callback();
     },
     read() {
-      after(delay, () => {
+      wait(() => {
         if (n < count) {
           n += 1;
           this.push({ id, n } satisfies Produced);
@@ -52,40 +56,63 @@ function producer(
 describe("backpressure", () => {
   test("the output buffer stays bounded and every chunk arrives once", () =>
     hegel.testAsync(async (tc) => {
-      const counts = tc.draw(
-        gs.arrays(gs.integers({ minValue: 0, maxValue: 200 }), {
-          minSize: 1,
-          maxSize: 4,
-        }),
-        "counts",
+      const producers = tc.draw(
+        gs.oneOf(
+          gs.integers({ minValue: 1, maxValue: 4 }),
+          gs.sampledFrom([16, 64]),
+        ),
+        "producers",
       );
-      const highWaterMark = tc.draw(
-        gs.integers({ minValue: 1, maxValue: 16 }),
-        "highWaterMark",
+      // at most 4000 chunks in all, shared among the producers
+      const most = Math.floor(4000 / producers);
+      const counts = tc
+        .draw(
+          gs.arrays(
+            gs.oneOf(
+              gs.integers({ minValue: 0, maxValue: 200 }),
+              gs.sampledFrom([0, 1, 15, 16, 17, 1000]),
+              gs.integers({ minValue: 0, maxValue: 3000 }),
+            ),
+            { minSize: producers, maxSize: producers },
+          ),
+          "counts",
+        )
+        .map((count) => Math.min(count, most));
+      const options = drawStreamOptions(tc);
+      const producerHighWaterMarks = tc.draw(
+        gs.arrays(highWaterMarks, { minSize: producers, maxSize: producers }),
+        "producerHighWaterMarks",
       );
-      const producerHighWaterMark = tc.draw(
-        gs.integers({ minValue: 1, maxValue: 8 }),
-        "producerHighWaterMark",
+      const producerDelays = tc.draw(
+        gs.arrays(delayPatterns, { minSize: producers, maxSize: producers }),
+        "producerDelays",
       );
-      const delay = tc.draw(delays, "delay");
       // how many turns the consumer waits after each chunk, in rotation
       const pauses = tc.draw(
-        gs.arrays(gs.integers({ minValue: 0, maxValue: 2 }), {
-          minSize: 1,
-          maxSize: 6,
-        }),
+        gs.arrays(
+          gs.oneOf(
+            gs.integers({ minValue: 0, maxValue: 2 }),
+            gs.integers({ minValue: 0, maxValue: 20 }),
+          ),
+          { minSize: 1, maxSize: 6 },
+        ),
         "pauses",
       );
 
       const stream = createMultiDestinationStream<number, Produced>({
+        ...options,
         objectMode: true,
-        highWaterMark,
         getDestinationId: String,
         createNewDestination: (id) =>
-          producer(id, counts[id] ?? 0, producerHighWaterMark, delay),
+          producer(
+            id,
+            counts[id] ?? 0,
+            producerHighWaterMarks[id],
+            producerDelays[id] ?? ["sync"],
+          ),
       });
 
-      const bound = highWaterMark + counts.length;
+      const bound = stream.readableHighWaterMark + counts.length;
       let largest = 0;
       const received: Produced[] = [];
 
@@ -108,7 +135,15 @@ describe("backpressure", () => {
       });
       stream.end();
 
-      await withDeadline(consume(), 10_000);
+      await withDeadline(consume(), 30_000);
+
+      tc.eventValue("chunks", received.length);
+      if (largest >= stream.readableHighWaterMark) {
+        tc.event("the output buffer reached its highWaterMark");
+      }
+      if (largest > stream.readableHighWaterMark) {
+        tc.event("the output buffer went past its highWaterMark");
+      }
 
       check(
         largest <= bound,

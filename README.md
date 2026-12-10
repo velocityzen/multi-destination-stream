@@ -97,6 +97,7 @@ The generics:
 
 - Object-mode destinations get each chunk as it is.
 - Byte-mode destinations get strings, `Buffer`s and `Uint8Array`s as they are, and numbers, bigints and booleans as text. Any other value fails the stream with a `TypeError`.
+- A string goes on with the encoding it was written with. In byte mode a string written without one takes the stream's `defaultEncoding`. In object mode it takes the destination's own, because Node doesn't apply an object-mode stream's `defaultEncoding`. The text of a number, bigint or boolean goes on the same way.
 
 #### Completion
 

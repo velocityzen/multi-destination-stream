@@ -12,16 +12,20 @@ import {
   type Plan,
   type Record,
   after,
+  allKinds,
   buildDestination,
   byId,
   check,
   create,
+  cycle,
   drawChunks,
   drawIdPool,
   drawPlan,
+  drawStreamOptions,
   show,
   tick,
   withDeadline,
+  writableKinds,
 } from "./support.js";
 
 // Property 3 of MM-1263: one failure injected anywhere fails the pipeline
@@ -38,6 +42,8 @@ type Failure =
   | "createRejects"
   | "createThrows"
   | "write"
+  | "destroyed"
+  | "destroyedSilently"
   | "final";
 
 /** The failures the stream sees before it routes the next chunk. */
@@ -54,6 +60,8 @@ const failures = gs.sampledFrom<Failure>([
   "createRejects",
   "createThrows",
   "write",
+  "destroyed",
+  "destroyedSilently",
   "final",
 ]);
 
@@ -61,7 +69,7 @@ describe("failures", () => {
   test("one failure fails the pipeline and destroys every destination", () =>
     hegel.testAsync(async (tc) => {
       const pool = drawIdPool(tc);
-      const chunks = drawChunks(tc, pool, 30);
+      const chunks = drawChunks(tc, pool);
       tc.assume(chunks.length > 0);
 
       const failure = tc.draw(failures, "failure");
@@ -92,11 +100,9 @@ describe("failures", () => {
       }
 
       const plans = new Map<string, Plan>(
-        pool.map((id) => [
-          id,
-          drawPlan(tc, ["writable", "echo", "summary", "early"]),
-        ]),
+        pool.map((id) => [id, drawPlan(tc, allKinds)]),
       );
+      const options = drawStreamOptions(tc);
       const consume = tc.draw(
         gs.sampledFrom(["pipeline", "pipelineWithOutput"]),
         "consume",
@@ -104,12 +110,22 @@ describe("failures", () => {
       // plain pipeline doesn't read the output, so it only gets Writables
       if (consume === "pipeline") {
         for (const plan of plans.values()) {
-          plan.kind = "writable";
+          if (!writableKinds.includes(plan.kind)) {
+            plan.kind = "writable";
+          }
         }
       }
 
       const error = new Error(`injected ${failure} failure`);
       const records = new Map<string, Record>();
+
+      // destinations are built when asked for and handed over later, so the
+      // checks wait until every creation has settled
+      const creations: Promise<unknown>[] = [];
+      const track = <T>(created: T | PromiseLike<T>) => {
+        creations.push(Promise.resolve(created).catch(() => undefined));
+        return created;
+      };
 
       const source =
         failure === "source"
@@ -122,6 +138,7 @@ describe("failures", () => {
           : Readable.from(chunks);
 
       const stream = createMultiDestinationStream<Chunk, unknown>({
+        ...options,
         objectMode: true,
         getDestinationId(chunk) {
           if (failure === "getDestinationId" && chunk.seq === at) {
@@ -140,22 +157,30 @@ describe("failures", () => {
               throw error;
             }
             if (failure === "createRejects") {
-              return create(plan.creation, () => {
-                throw error;
-              });
+              return track(
+                create(plan.creation, () => {
+                  throw error;
+                }),
+              );
             }
             if (failure === "final") {
-              return create(plan.creation, () =>
-                failingFinal(id, plan, records, error),
+              return track(
+                create(plan.creation, () =>
+                  failingFinal(id, plan, records, error),
+                ),
               );
             }
           }
 
           const destination = buildDestination(id, plan, records);
-          if (failure === "write") {
-            failWriteAt(destination, at, error);
+          if (
+            failure === "write" ||
+            failure === "destroyed" ||
+            failure === "destroyedSilently"
+          ) {
+            failWriteAt(destination, at, failure, error);
           }
-          return create(plan.creation, () => destination);
+          return track(create(plan.creation, () => destination));
         },
       });
 
@@ -164,8 +189,24 @@ describe("failures", () => {
           ? pipeline(source, stream)
           : pipelineWithOutput(source, stream);
 
-      await expect(withDeadline(run)).rejects.toBe(error);
+      // a destination destroyed without an error closed too early
+      if (failure === "destroyedSilently") {
+        await expect(withDeadline(run, 20_000)).rejects.toMatchObject({
+          code: "ERR_STREAM_PREMATURE_CLOSE",
+        });
+      } else {
+        await expect(withDeadline(run, 20_000)).rejects.toBe(error);
+      }
+      await Promise.all(creations);
       await tick(2);
+
+      tc.event(`failure: ${failure}`);
+      const late = [...records.values()].some(({ received }) =>
+        received.some((chunk) => chunk.seq > at),
+      );
+      if (late) {
+        tc.event("a chunk after the failure reached a destination");
+      }
 
       check(stream.destroyed, () => "the stream wasn't destroyed");
       for (const record of records.values()) {
@@ -187,16 +228,50 @@ describe("failures", () => {
     }));
 });
 
-/** Makes `destination` fail the write of chunk `at`. */
-function failWriteAt(destination: Writable, at: number, error: Error): void {
+/**
+ * Makes `destination` fail at chunk `at`: its write calls back with `error`,
+ * or it destroys itself with `error` or with none.
+ */
+function failWriteAt(
+  destination: Writable,
+  at: number,
+  failure: "write" | "destroyed" | "destroyedSilently",
+  error: Error,
+): void {
+  const fail = (callback: (error?: Error | null) => void) => {
+    switch (failure) {
+      case "write":
+        callback(error);
+        return;
+      case "destroyed":
+        destination.destroy(error);
+        return;
+      case "destroyedSilently":
+        destination.destroy();
+        return;
+    }
+  };
+
   const write = destination._write.bind(destination);
   destination._write = (chunk: Chunk, encoding, callback) => {
     if (chunk.seq === at) {
-      callback(error);
+      fail(callback);
       return;
     }
     write(chunk, encoding, callback);
   };
+
+  // a writev destination takes its chunks in batches
+  const writev = destination._writev?.bind(destination);
+  if (writev) {
+    destination._writev = (chunks, callback) => {
+      if (chunks.some(({ chunk }) => (chunk as Chunk).seq === at)) {
+        fail(callback);
+        return;
+      }
+      writev(chunks, callback);
+    };
+  }
 }
 
 /** A recording Writable whose flush fails with `error`. */
@@ -207,12 +282,13 @@ function failingFinal(
   error: Error,
 ): Writable {
   const received: Chunk[] = [];
+  const wait = cycle(plan.write);
   const destination = new Writable({
     objectMode: true,
     highWaterMark: plan.highWaterMark,
     write(chunk: Chunk, _encoding, callback) {
       received.push(chunk);
-      after(plan.write, callback);
+      wait(callback);
     },
     final(callback) {
       after(plan.final, () => {
@@ -220,6 +296,12 @@ function failingFinal(
       });
     },
   });
-  records.set(id, { id, received, destination, peakBuffered: 0 });
+  records.set(id, {
+    id,
+    received,
+    destination,
+    peakBuffered: 0,
+    largestBatch: 0,
+  });
   return destination;
 }
