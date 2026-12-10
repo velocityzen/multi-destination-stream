@@ -1,6 +1,6 @@
 {
   "name": "multi-destination-stream",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "Multi destination stream",
   "type": "commonjs",
   "main": "build/cjs/index.js",
