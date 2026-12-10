@@ -3,63 +3,121 @@
 [![NPM Version](https://img.shields.io/npm/v/multi-destination-stream.svg?style=flat-square)](https://www.npmjs.com/package/multi-destination-stream)
 [![NPM Downloads](https://img.shields.io/npm/dt/multi-destination-stream.svg?style=flat-square)](https://www.npmjs.com/package/multi-destination-stream)
 
-Transform stream to output data to mutliple destinations
+A Duplex stream that routes each chunk to a destination stream chosen by the chunk's id, and merges what those destinations output.
 
 # Install
 
 `npm i multi-destination-stream`
 
+Node 22 or later. The package ships CommonJS and ESM builds.
+
 # Usage
 
-Here is an example that splits the input data into two destinations (writable streams) based on a number. Ones go into the writable for ones and twos go to the second writable for twos
+Split numbers into one file per number:
 
 ```ts
-import { pipeline } from "stream/promises";
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createMultiDestinationStream } from "multi-destination-stream";
 
 const stream = createMultiDestinationStream<number>({
-  objectMode: true,
-  getDestinationId(data) {
-    return String(data);
-  },
-  async createNewDestination(id) {
-    return new Writable({
-        objectMode: true,
-        write(data: number, _encoding, callback) {
-          // just ignore it for example purpose
-          callback();
-        },
-      })
-    );
-  },
+  writableObjectMode: true,
+  getDestinationId: (n) => String(n),
+  // called once per id, with the first chunk for it
+  createNewDestination: (_n, id) => createWriteStream(`./${id}.txt`),
 });
 
-await pipeline(Readable.from([1, 1, 2, 2, 1, 1, 2, 2]), stream);
+await pipeline(Readable.from([1, 1, 2, 2, 1]), stream);
+// ./1.txt is "111" and ./2.txt is "22", flushed and closed
+```
+
+Count chunks per id with Duplex destinations, and collect their output:
+
+```ts
+import { Duplex, Readable } from "node:stream";
+import {
+  createMultiDestinationStream,
+  pipelineWithOutput,
+} from "multi-destination-stream";
+
+function counter(id: string): Duplex {
+  let count = 0;
+  const destination = new Duplex({
+    objectMode: true,
+    write(_chunk, _encoding, callback) {
+      count += 1;
+      callback();
+    },
+    final(callback) {
+      destination.push({ id, count });
+      destination.push(null);
+      callback();
+    },
+    read() {},
+  });
+  return destination;
+}
+
+const stream = createMultiDestinationStream<
+  string,
+  { id: string; count: number }
+>({
+  objectMode: true,
+  getDestinationId: (word) => word,
+  createNewDestination: (_word, id) => counter(id),
+});
+
+const counts = await pipelineWithOutput<{ id: string; count: number }>(
+  Readable.from(["a", "b", "a"]),
+  stream,
+);
+// [{ id: "a", count: 2 }, { id: "b", count: 1 }], in the order the destinations output them
 ```
 
 # API
 
-### `createMultiDestinationStream<I, O>(options: MultiDestinationStreamOptions<I>): Duplex`
+### `createMultiDestinationStream<I, O, ID>(options): Duplex`
 
-returns `Duplex` stream.
-
-#### options
-
-- all normal Duplex stream options
-- **getDestinationId: (data: I) => string** - function that returns data id, stream use this id to separate outputs
-- **createNewDestination: (data: I, id: string) => Promise<Writable | Duplex>** - function to return new destination stream, called **once** per id
-
-if `createNewDestination` returns `Duplex` this stream will pass all the outputs of all destinations into `Readable` part.
+Returns a `Duplex`. Its writable side takes chunks of type `I`; its readable side outputs what its Duplex destinations output.
 
 The generics:
 
-- `I` stands for Input data type
-- `O` is optional and stands for Ouput of Duplex destination type.
+- `I`: the input chunk type.
+- `O`: the destinations' output type. The returned stream is a plain `Duplex`, so annotate what you read from it (`pipelineWithOutput<O>`, `stream as AsyncIterable<O>`).
+- `ID`: the id type, a `string`.
 
-### `pipelineWithOutput<O>(...pipeline parameters): Promise<O[]>`
+#### Options
 
-this works exactly as [pipeline](https://nodejs.org/api/stream.html#streampipelinestreams-options) but collects all end outputs into array and returns them when pipeline is ended.
+- **`getDestinationId: (data: I) => ID`**: the id of the destination a chunk goes to. Any string is an id, `"__proto__"` and `"constructor"` included.
+- **`createNewDestination: (data: I, id: ID) => Destination | PromiseLike<Destination>`**: creates the destination for an id, given the first chunk for it. Called once per id. `Destination` is `Writable | Duplex`.
+- Any other `Duplex` option, such as `objectMode`, `writableObjectMode`, `highWaterMark` or `signal`. The stream implements `write`, `writev`, `final`, `read`, `destroy`, `construct` and `allowHalfOpen` itself, and ignores them.
 
-License
+#### Chunks
+
+- Object-mode destinations get each chunk as it is.
+- Byte-mode destinations get strings, `Buffer`s and `Uint8Array`s as they are, and numbers, bigints and booleans as text. Any other value fails the stream with a `TypeError`.
+
+#### Completion
+
+- When the input ends, every destination is ended, and the writable side finishes once all of them have finished. `pipeline(source, stream)` resolves after every destination has flushed.
+- The readable side ends once the input has ended and every Duplex destination has ended its output. With no Duplex destinations, or no input, it ends right after the input.
+
+#### Backpressure
+
+- A chunk is accepted once its destination has processed it.
+- A Duplex destination is paused while the stream's output buffer is full, so read the output (pipe it on, or use `pipelineWithOutput`), or Duplex destinations stall once their buffers fill.
+
+#### Errors
+
+The first error destroys the stream and every destination: an error from a destination, a throwing `getDestinationId`, a throwing or rejecting `createNewDestination`, or a chunk a byte-mode destination can't take. A destination created after the stream was destroyed is destroyed right away.
+
+Destinations stay open until the input ends, one per id. With many ids, mind open file descriptors.
+
+### `pipelineWithOutput<O>(source, ...stages, options?): Promise<O[]>`
+
+Works as [`pipeline`](https://nodejs.org/api/stream.html#streampipelinesource-transforms-destination-options) from `node:stream/promises`, and resolves with every chunk the last stage outputs, in order. A stage is a Duplex or Transform stream, an async generator function or a web `TransformStream`. The last argument is taken as `pipeline`'s options when it's a plain object, such as `{ signal }`.
+
+# License
 
 [MIT](LICENSE)
