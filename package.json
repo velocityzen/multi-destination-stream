@@ -4,21 +4,39 @@
   "description": "Multi destination stream",
   "type": "commonjs",
   "main": "build/cjs/index.js",
+  "module": "build/esm/index.js",
   "types": "build/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./build/esm/index.d.ts",
+        "default": "./build/esm/index.js"
+      },
+      "require": {
+        "types": "./build/cjs/index.d.ts",
+        "default": "./build/cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "build"
   ],
+  "sideEffects": false,
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "build": "rimraf build && run-p build:*",
     "build:cjs": "tsc --outDir build/cjs --module commonjs --declaration",
+    "build:esm": "tsc --outDir build/esm --module esnext --declaration",
+    "postbuild": "node -e \"const fs = require('fs'); fs.writeFileSync('build/cjs/package.json', JSON.stringify({ type: 'commonjs' })); fs.writeFileSync('build/esm/package.json', JSON.stringify({ type: 'module' }))\"",
+    "check:package": "publint --strict && attw --pack . --profile node16 && node scripts/check-package.mjs",
     "compile": "tsc -p tsconfig.eslint.json",
     "compile:watch": "npm run compile -- --watch",
     "format": "prettier . --check",
     "lint": "eslint .",
-    "release": "npm run test && npm run lint && npm run build && release-it",
+    "release": "npm run test && npm run lint && npm run build && npm run check:package && release-it",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
