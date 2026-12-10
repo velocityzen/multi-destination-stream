@@ -1,14 +1,38 @@
-import { pipeline } from "stream/promises";
-import { Writable, PipelineOptions } from "stream";
-import { isIterable, isNodeStream } from "./helpers";
+import {
+  type PipelineOptions,
+  type PipelineSource,
+  type PipelineTransform,
+  Writable,
+} from "node:stream";
+import { pipeline } from "node:stream/promises";
 
-type Pipeline = Parameters<typeof pipeline>;
+import { isPlainObject } from "./helpers.js";
 
-export async function pipelineWithOutput<O>(
-  ...streams: Pipeline
-): Promise<O[]> {
+/**
+ * A stage after the source: a Duplex or Transform stream, an async generator
+ * function, or a web `TransformStream`.
+ */
+export type PipelineStage =
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  PipelineTransform<any, any> | TransformStream;
+
+/**
+ * Works as `pipeline` from `node:stream/promises`, and resolves with every
+ * chunk the last stage outputs, in order.
+ */
+export function pipelineWithOutput<O>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  source: PipelineSource<any>,
+  ...stages: PipelineStage[]
+): Promise<O[]>;
+export function pipelineWithOutput<O>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  source: PipelineSource<any>,
+  ...stagesAndOptions: [...PipelineStage[], PipelineOptions]
+): Promise<O[]>;
+export async function pipelineWithOutput<O>(...args: unknown[]): Promise<O[]> {
   const output: O[] = [];
-  const outputCollectorStream = new Writable({
+  const collector = new Writable({
     objectMode: true,
     write(data: O, _encoding, callback) {
       output.push(data);
@@ -16,19 +40,12 @@ export async function pipelineWithOutput<O>(
     },
   });
 
-  const more: (Writable | PipelineOptions)[] = [outputCollectorStream];
+  const last = args.at(-1);
+  const streams = isPlainObject(last)
+    ? [...args.slice(0, -1), collector, last]
+    : [...args, collector];
 
-  const lastArg = streams[streams.length - 1];
-  if (
-    lastArg &&
-    typeof lastArg === "object" &&
-    !isNodeStream(lastArg) &&
-    !isIterable(lastArg)
-  ) {
-    more.push(streams.pop() as PipelineOptions);
-  }
-
-  await pipeline(...streams, ...more);
+  await (pipeline as (...streams: unknown[]) => Promise<void>)(...streams);
 
   return output;
 }
