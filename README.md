@@ -118,6 +118,11 @@ Destinations stay open until the input ends, one per id. With many ids, mind ope
 
 Works as [`pipeline`](https://nodejs.org/api/stream.html#streampipelinesource-transforms-destination-options) from `node:stream/promises`, and resolves with every chunk the last stage outputs, in order. A stage is a Duplex or Transform stream, an async generator function or a web `TransformStream`. The last argument is taken as `pipeline`'s options when it's a plain object, such as `{ signal }`.
 
+# Development
+
+- `npm test` runs everything; `npm run test:unit` runs the unit tests and `npm run test:props` the [Hegel](https://github.com/hegeldev/hegel) property tests.
+- The property tests use Hegel's derandomized `ci` profile on CI. A nightly workflow runs them with 2000 random cases each (`PROPERTY_TESTS=nightly`).
+
 # License
 
 [MIT](LICENSE)

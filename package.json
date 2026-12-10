@@ -38,6 +38,8 @@
     "lint": "eslint .",
     "release": "npm run test && npm run lint && npm run build && npm run check:package && release-it",
     "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:props": "vitest run --project properties",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
   },
@@ -63,6 +65,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@eslint/js": "^10.0.1",
+    "@hegeldev/hegel": "0.6.5",
     "@types/node": "^22.20.7",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.16.0",
