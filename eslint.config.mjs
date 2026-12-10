@@ -20,6 +20,7 @@ export default defineConfig(
       {
         rules: {
           "@typescript-eslint/array-type": "off",
+          "@typescript-eslint/require-await": "off",
           "@typescript-eslint/no-unused-vars": [
             "error",
             {

@@ -5,6 +5,12 @@ export default defineConfig({
     include: ["tests/*.test.ts"],
     coverage: {
       include: ["lib/**/*.ts"],
+      thresholds: {
+        statements: 100,
+        functions: 100,
+        lines: 100,
+        branches: 95,
+      },
     },
   },
 });

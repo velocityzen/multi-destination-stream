@@ -1,20 +1,70 @@
-import { Writable, Duplex, DuplexOptions } from "node:stream";
+import {
+  Duplex,
+  DuplexOptions,
+  Readable,
+  Writable,
+  finished,
+} from "node:stream";
 
-import { isReadable, conformData } from "./helpers.js";
+import { toDestinationChunk } from "./helpers.js";
 
 type StreamDefaultDataType = string | Buffer | Uint8Array;
+
+/**
+ * A destination: a Writable, or a Duplex whose output is merged into the
+ * stream's own output.
+ */
+export type Destination = Writable | Duplex;
+
+/**
+ * The Duplex options the stream implements itself. They are left out of
+ * `MultiDestinationStreamOptions` and ignored if passed anyway.
+ */
+export type MultiDestinationStreamOwnOptions =
+  | "allowHalfOpen"
+  | "construct"
+  | "destroy"
+  | "final"
+  | "read"
+  | "write"
+  | "writev";
+
+const OWN_OPTIONS: readonly MultiDestinationStreamOwnOptions[] = [
+  "allowHalfOpen",
+  "construct",
+  "destroy",
+  "final",
+  "read",
+  "write",
+  "writev",
+];
 
 export interface MultiDestinationStreamOptions<
   I = StreamDefaultDataType,
   ID extends string = string,
-> extends DuplexOptions {
+> extends Omit<DuplexOptions, MultiDestinationStreamOwnOptions> {
+  /** The id of the destination a chunk goes to. */
   getDestinationId: (data: I) => ID;
-  createNewDestination: (data: I, id: ID) => Promise<Writable | Duplex>;
+  /**
+   * Creates the destination for an id, given the first chunk for it. Called
+   * once per id.
+   */
+  createNewDestination: (
+    data: I,
+    id: ID,
+  ) => Destination | PromiseLike<Destination>;
 }
 
+/**
+ * Creates a Duplex that writes each chunk to the destination for its id, and
+ * outputs what its Duplex destinations output.
+ *
+ * `O` types the destinations' output inside the stream. The returned stream is
+ * a plain `Duplex`: Node's stream types can't carry an object-mode output type
+ * and still pass as a `pipeline` stage.
+ */
 export function createMultiDestinationStream<
   I = StreamDefaultDataType,
-  // O types the output, which the returned Duplex doesn't carry yet (MM-1236)
   // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
   O = StreamDefaultDataType,
   ID extends string = string,
@@ -23,92 +73,190 @@ export function createMultiDestinationStream<
   createNewDestination,
   ...options
 }: MultiDestinationStreamOptions<I, ID>): Duplex {
-  const destinations: Partial<Record<string, Writable | Duplex>> = {};
+  const destinations = new Map<string, Destination>();
+  // readable destinations whose output hasn't ended yet
+  const reading = new Set<Readable>();
+  // readable destinations paused because the output buffer is full
+  const paused = new Set<Readable>();
+  let inputFinished = false;
+  let outputEnded = false;
+
+  const duplexOptions: DuplexOptions = { ...options };
+  for (const option of OWN_OPTIONS) {
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+    delete duplexOptions[option];
+  }
 
   const stream = new Duplex({
-    ...options,
+    ...duplexOptions,
     allowHalfOpen: true,
-    // input
-    write(data: I, encoding, callback) {
-      const id = getDestinationId(data);
-      const destination = destinations[id];
 
-      if (destination) {
-        destination.write(
-          conformData(destination, data, encoding),
-          encoding,
-          callback,
-        );
+    write(data: I, encoding, callback) {
+      let id: ID;
+      let destination: Destination | PromiseLike<Destination> | undefined;
+
+      try {
+        id = getDestinationId(data);
+        destination = destinations.get(id);
+        if (destination) {
+          writeTo(destination, data, encoding, callback);
+          return;
+        }
+
+        destination = createNewDestination(data, id);
+      } catch (error) {
+        callback(toError(error));
         return;
       }
 
-      createNewDestination(data, id)
-        .then((destination) => {
-          destinations[id] = destination;
-          destination.on("error", destroy);
-          destination.write(
-            conformData(destination, data, encoding),
-            encoding,
-            callback,
-          );
+      if (!isPromiseLike(destination)) {
+        addAndWrite(id, destination, data, encoding, callback);
+        return;
+      }
 
-          if (isReadable(destination)) {
-            destination
-              .on("data", (chunk: O) => {
-                stream.push(chunk);
-              })
-              .on("end", endOutput);
-          }
-        })
-        .catch((e: unknown) => {
-          destroy(e as Error, callback);
-        });
+      destination.then(
+        (created) => {
+          addAndWrite(id, created, data, encoding, callback);
+        },
+        (error: unknown) => {
+          callback(toError(error));
+        },
+      );
     },
 
-    //output
+    final(callback) {
+      let pending = destinations.size + 1;
+      let failed = false;
+
+      const done = (error?: Error | null) => {
+        if (failed) {
+          return;
+        }
+
+        if (error) {
+          failed = true;
+          callback(error);
+          return;
+        }
+
+        pending -= 1;
+        if (pending === 0) {
+          inputFinished = true;
+          callback();
+          endOutputWhenDone();
+        }
+      };
+
+      for (const destination of destinations.values()) {
+        finished(destination, { readable: false }, done);
+        destination.end();
+      }
+
+      done();
+    },
+
     read() {
-      // if destinations are readable forward the data
-      // implementation is in destination.on("data") handler
+      for (const destination of paused) {
+        destination.resume();
+      }
+      paused.clear();
+    },
+
+    destroy(error, callback) {
+      for (const destination of destinations.values()) {
+        destination.destroy();
+      }
+      destinations.clear();
+      reading.clear();
+      paused.clear();
+      callback(error);
     },
   });
 
-  stream.on("error", destroy);
-  stream.on("finish", finishInput);
+  function addAndWrite(
+    id: string,
+    destination: Destination,
+    data: I,
+    encoding: BufferEncoding,
+    callback: (error?: Error | null) => void,
+  ) {
+    // created after a destroy: nothing will end it, so destroy it now
+    if (stream.destroyed) {
+      destination.destroy();
+      callback();
+      return;
+    }
 
-  // to end output (reading)
-  function endOutput() {
-    const isDoneReadings = Object.values(destinations).every((destination) => {
-      if (!destination || !isReadable(destination)) {
-        return true;
+    destinations.set(id, destination);
+    destination.on("error", (error) => stream.destroy(error));
+
+    if (destination instanceof Readable && destination.readable) {
+      readFrom(destination);
+    }
+
+    writeTo(destination, data, encoding, callback);
+  }
+
+  function readFrom(destination: Readable) {
+    reading.add(destination);
+
+    destination.on("data", (chunk: O) => {
+      if (!stream.push(chunk)) {
+        destination.pause();
+        paused.add(destination);
       }
-
-      return !destination.readable;
     });
 
-    if (isDoneReadings) {
+    finished(destination, { writable: false }, (error) => {
+      if (error) {
+        stream.destroy(error);
+        return;
+      }
+
+      reading.delete(destination);
+      paused.delete(destination);
+      endOutputWhenDone();
+    });
+  }
+
+  function writeTo(
+    destination: Destination,
+    data: I,
+    encoding: BufferEncoding,
+    callback: (error?: Error | null) => void,
+  ) {
+    try {
+      const chunk = toDestinationChunk(destination, data);
+      // object-mode streams pass "buffer" or the default encoding through
+      // with any chunk; only a string's own encoding means anything here
+      if (typeof chunk === "string" && Buffer.isEncoding(encoding)) {
+        destination.write(chunk, encoding, callback);
+      } else {
+        destination.write(chunk, callback);
+      }
+    } catch (error) {
+      // toDestinationChunk refused the chunk, or the destination's write
+      // threw before calling back
+      callback(toError(error));
+    }
+  }
+
+  // the output ends once every destination has finished and every readable
+  // one has ended
+  function endOutputWhenDone() {
+    if (inputFinished && reading.size === 0 && !outputEnded) {
+      outputEnded = true;
       stream.push(null);
     }
   }
 
-  // to finish input (writing)
-  function finishInput() {
-    Object.values(destinations).forEach((destination) => destination?.end());
-  }
-
-  function destroy(
-    error?: Error,
-    callback?: (error: Error | null | undefined) => void,
-  ) {
-    Object.values(destinations).forEach((destination) =>
-      destination?.destroy(),
-    );
-
-    if (callback) {
-      callback(error);
-    } else {
-      stream.destroy(error);
-    }
-  }
-
   return stream;
+}
+
+function isPromiseLike<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
+  return typeof (value as Partial<PromiseLike<T>> | null)?.then === "function";
+}
+
+function toError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
 }
