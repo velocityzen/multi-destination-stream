@@ -197,12 +197,18 @@ const machine: hegel.stateful.StateMachine<State> = {
       tc.assume(live.length > 0);
       const { destination } = tc.draw(gs.sampledFrom(live), "destination");
       const withError = tc.draw(gs.booleans(), "withError");
+      // Node's finished() judges a destroyed destination when it closes, by
+      // when writes in flight before the destroy may have completed
       if (
         !state.stream.destroyed &&
         !state.stream.writableFinished &&
         !destination.writableFinished
       ) {
-        state.brokenFromOutside = true;
+        destination.once("close", () => {
+          if (withError || !countsAsDone(destination)) {
+            state.brokenFromOutside = true;
+          }
+        });
       }
       destination.destroy(
         withError ? new Error("destination destroyed") : undefined,
@@ -431,7 +437,13 @@ describe("lifecycle", () => {
         () => "finished cleanly although a destination was destroyed",
       );
       checkPrefixes(state, finishedCleanly);
-      if (finishedCleanly) {
+      // a destroy() before the output was read to its end discards what the
+      // stream had buffered, as it does for any stream
+      const outputEnded = finishedCleanly && state.stream.readableEnded;
+      if (finishedCleanly && !outputEnded) {
+        tc.event("finished, then destroyed before the output ended");
+      }
+      if (outputEnded) {
         const echoed = state.written.flatMap((chunk) => {
           const record = state.destinations.get(chunk.id);
           if (!(record?.destination instanceof Transform)) {
@@ -450,6 +462,31 @@ describe("lifecycle", () => {
 });
 
 /** Whether both sides of `stream` are done: finished and ended, or destroyed. */
+/**
+ * Whether Node's finished() and pipeline() take a destination destroyed
+ * without an error as done when it closes: its writable side once ended with
+ * nothing left to write, even with its final() still running, and its
+ * readable side, if it has one, once ended with nothing left to read.
+ */
+function countsAsDone(destination: Writable | Duplex): boolean {
+  const writableDone =
+    destination.writableFinished ||
+    (destination.writableEnded && destination.writableLength === 0);
+  if (!(destination instanceof Transform)) {
+    return writableDone;
+  }
+
+  // Node has no public flag for push(null) called but 'end' not yet emitted
+  const { _readableState: readableState } = destination as unknown as {
+    _readableState: { ended: boolean };
+  };
+  return (
+    writableDone &&
+    (destination.readableEnded ||
+      (readableState.ended && destination.readableLength === 0))
+  );
+}
+
 function isDone(stream: Duplex): boolean {
   return stream.destroyed || (stream.writableFinished && stream.readableEnded);
 }

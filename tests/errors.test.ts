@@ -1,5 +1,5 @@
 import { Duplex, Writable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { finished, pipeline } from "node:stream/promises";
 import { describe, expect, test } from "vitest";
 import {
   createMultiDestinationStream,
@@ -263,6 +263,60 @@ describe("errors", () => {
 
     expect((await error).message).toBe("Premature close");
     expect(received.get("1")).toEqual([1]);
+  });
+
+  test("a destination destroyed once ended with nothing left to write counts as finished", async () => {
+    // as it does for Node's own finished() and pipeline(), even though its
+    // final() never completes
+    const destination = new Writable({
+      objectMode: true,
+      write(_chunk, _encoding, callback) {
+        callback();
+      },
+      final(_callback) {
+        // a flush that never ends
+      },
+    });
+    const stream = createMultiDestinationStream<number>({
+      objectMode: true,
+      getDestinationId: String,
+      createNewDestination: () => destination,
+    });
+
+    stream.write(1);
+    stream.end();
+    await tick();
+    expect(destination.writableEnded).toBe(true);
+    expect(destination.writableFinished).toBe(false);
+    destination.destroy();
+
+    await expect(
+      finished(stream, { readable: false }),
+    ).resolves.toBeUndefined();
+  });
+
+  test("a destination destroyed with a write in progress fails the stream", async () => {
+    const destination = new Writable({
+      objectMode: true,
+      write(_chunk, _encoding, _callback) {
+        // a write that never ends
+      },
+    });
+    const stream = createMultiDestinationStream<number>({
+      objectMode: true,
+      getDestinationId: String,
+      createNewDestination: () => destination,
+    });
+
+    stream.write(1);
+    stream.end();
+    await tick();
+    expect(destination.writableEnded).toBe(true);
+    destination.destroy();
+
+    await expect(finished(stream, { readable: false })).rejects.toMatchObject({
+      code: "ERR_STREAM_PREMATURE_CLOSE",
+    });
   });
 
   test("errors reach the stream's own listeners outside pipeline", async () => {
