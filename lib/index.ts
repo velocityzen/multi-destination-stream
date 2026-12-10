@@ -1,2 +1,2 @@
-export * from "./multiDestinationStream";
-export * from "./pipelineWithOutput";
+export * from "./multiDestinationStream.js";
+export * from "./pipelineWithOutput.js";

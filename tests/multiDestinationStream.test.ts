@@ -1,6 +1,10 @@
-import { pipeline } from "stream/promises";
-import { Writable, Readable, Duplex } from "stream";
-import { createMultiDestinationStream, pipelineWithOutput } from "../lib";
+import { describe, expect, test } from "vitest";
+import { pipeline } from "node:stream/promises";
+import { Writable, Readable, Duplex } from "node:stream";
+import {
+  createMultiDestinationStream,
+  pipelineWithOutput,
+} from "../lib/index.js";
 
 describe("multiDestinationStream", () => {
   test("writable destinations", async () => {

@@ -1,8 +1,9 @@
-import { createWriteStream } from "fs";
-import { unlink, readFile } from "fs/promises";
-import { pipeline } from "stream/promises";
-import { Readable, Writable } from "stream";
-import { createMultiDestinationStream } from "../lib";
+import { describe, expect, test } from "vitest";
+import { createWriteStream } from "node:fs";
+import { unlink, readFile } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
+import { Readable, Writable } from "node:stream";
+import { createMultiDestinationStream } from "../lib/index.js";
 
 describe("multiDestinationStream data and error handling", () => {
   test("conform data", async () => {
@@ -29,7 +30,7 @@ describe("multiDestinationStream data and error handling", () => {
   });
 
   test("read errors destroy all destinations", async () => {
-    const writtenData: Record<number, number[]> = {};
+    const writtenData: Partial<Record<number, number[]>> = {};
     const destinations: Writable[] = [];
 
     const input = [1, 1, 2, 2, 1, -1, 2, 2];
@@ -58,7 +59,7 @@ describe("multiDestinationStream data and error handling", () => {
           objectMode: true,
           highWaterMark: 1,
           write(data: number, _encoding, callback) {
-            (writtenData[id] || (writtenData[id] = [])).push(data);
+            (writtenData[id] ??= []).push(data);
             callback();
           },
         });
@@ -72,7 +73,7 @@ describe("multiDestinationStream data and error handling", () => {
     try {
       await pipeline(streamWithError, stream);
       expect(true).toBe(false);
-    } catch (e) {
+    } catch {
       expect(writtenData[1]).toEqual([1, 1, 1]);
       expect(writtenData[2]).toEqual([2, 2]);
 
@@ -83,7 +84,7 @@ describe("multiDestinationStream data and error handling", () => {
   });
 
   test("create destination error", async () => {
-    const writtenData: Record<number, number[]> = {};
+    const writtenData: Partial<Record<number, number[]>> = {};
     const destinations: Writable[] = [];
 
     const input = [1, 1, 2, 2, 1, -1, 2, 2];
@@ -102,7 +103,7 @@ describe("multiDestinationStream data and error handling", () => {
           objectMode: true,
           highWaterMark: 1,
           write(data: number, _encoding, callback) {
-            (writtenData[id] || (writtenData[id] = [])).push(data);
+            (writtenData[id] ??= []).push(data);
             callback();
           },
         });
@@ -115,7 +116,7 @@ describe("multiDestinationStream data and error handling", () => {
     try {
       await pipeline(Readable.from(input), stream);
       expect(true).toBe(false);
-    } catch (e) {
+    } catch {
       expect(writtenData[1]).toEqual([1, 1]);
       expect(writtenData[2]).toBeUndefined();
 

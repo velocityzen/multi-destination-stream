@@ -2,18 +2,30 @@
   "name": "multi-destination-stream",
   "version": "1.0.1",
   "description": "Multi destination stream",
-  "main": "build/index.js",
-  "types": "build/lib/index.d.ts",
+  "type": "commonjs",
+  "main": "build/cjs/index.js",
+  "types": "build/cjs/index.d.ts",
+  "files": [
+    "build"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "prebuild": "rimraf ./build",
-    "build": "rollup --config rollup.config.ts --configPlugin @rollup/plugin-typescript",
-    "compile": "tsc --project tsconfig.json --noEmit",
+    "build": "rimraf build && run-p build:*",
+    "build:cjs": "tsc --outDir build/cjs --module commonjs --declaration",
+    "compile": "tsc -p tsconfig.eslint.json",
     "compile:watch": "npm run compile -- --watch",
+    "format": "prettier . --check",
     "lint": "eslint .",
     "release": "npm run test && npm run lint && npm run build && release-it",
-    "test": "NODE_ENV=test jest --verbose",
-    "test:coverage": "NODE_ENV=test jest --verbose --coverage",
-    "test:watch": "NODE_ENV=test jest --verbose --watchAll"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/velocityzen/multi-destination-stream.git"
   },
   "keywords": [
     "stream",
@@ -26,39 +38,23 @@
   ],
   "author": "Alexey Novikov <v@2dubs.com>",
   "license": "MIT",
-  "devDependencies": {
-    "@rollup/plugin-commonjs": "^25.0.0",
-    "@rollup/plugin-node-resolve": "^15.0.0",
-    "@rollup/plugin-typescript": "^11.1.5",
-    "@types/jest": "^29.0.0",
-    "@types/node": "^20.0.0",
-    "@typescript-eslint/eslint-plugin": "^6.0.0",
-    "@typescript-eslint/parser": "^6.0.0",
-    "eslint": "^8.17.0",
-    "eslint-config-prettier": "^9.0.0",
-    "eslint-plugin-prettier": "^5.0.0",
-    "jest": "^29.0.0",
-    "prettier": "^3.0.0",
-    "release-it": "^17.0.0",
-    "rimraf": "^5.0.0",
-    "rollup": "^4.4.0",
-    "rollup-plugin-node-externals": "^7.0.0",
-    "ts-jest": "^29.0.0",
-    "typescript": "^5.0.0"
+  "bugs": {
+    "url": "https://github.com/velocityzen/multi-destination-stream/issues"
   },
-  "jest": {
-    "preset": "ts-jest",
-    "roots": [
-      "<rootDir>/tests"
-    ],
-    "testEnvironment": "node",
-    "transform": {
-      ".ts$": [
-        "ts-jest",
-        {
-          "tsconfig": "tsconfig.json"
-        }
-      ]
-    }
+  "homepage": "https://github.com/velocityzen/multi-destination-stream#readme",
+  "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.5",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.7",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.16.0",
+    "npm-run-all2": "^9.1.0",
+    "prettier": "^3.10.2",
+    "publint": "0.3.25",
+    "release-it": "^21.2.0",
+    "rimraf": "^6.1.4",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
   }
 }

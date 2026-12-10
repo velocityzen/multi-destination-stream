@@ -1,6 +1,6 @@
-import { Writable, Duplex, DuplexOptions } from "stream";
+import { Writable, Duplex, DuplexOptions } from "node:stream";
 
-import { isReadable, conformData } from "./helpers";
+import { isReadable, conformData } from "./helpers.js";
 
 type StreamDefaultDataType = string | Buffer | Uint8Array;
 
@@ -14,6 +14,8 @@ export interface MultiDestinationStreamOptions<
 
 export function createMultiDestinationStream<
   I = StreamDefaultDataType,
+  // O types the output, which the returned Duplex doesn't carry yet (MM-1236)
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
   O = StreamDefaultDataType,
   ID extends string = string,
 >({
@@ -21,7 +23,7 @@ export function createMultiDestinationStream<
   createNewDestination,
   ...options
 }: MultiDestinationStreamOptions<I, ID>): Duplex {
-  const destinations: Record<string, Writable | Duplex> = {};
+  const destinations: Partial<Record<string, Writable | Duplex>> = {};
 
   const stream = new Duplex({
     ...options,
@@ -58,7 +60,9 @@ export function createMultiDestinationStream<
               .on("end", endOutput);
           }
         })
-        .catch((e) => destroy(e as Error, callback));
+        .catch((e: unknown) => {
+          destroy(e as Error, callback);
+        });
     },
 
     //output
@@ -74,7 +78,7 @@ export function createMultiDestinationStream<
   // to end output (reading)
   function endOutput() {
     const isDoneReadings = Object.values(destinations).every((destination) => {
-      if (!isReadable(destination)) {
+      if (!destination || !isReadable(destination)) {
         return true;
       }
 

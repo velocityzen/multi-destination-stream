@@ -1,6 +1,6 @@
-import { pipeline } from "stream/promises";
-import { Writable, PipelineOptions } from "stream";
-import { isIterable, isNodeStream } from "./helpers";
+import { pipeline } from "node:stream/promises";
+import { Writable, PipelineOptions } from "node:stream";
+import { isIterable, isNodeStream } from "./helpers.js";
 
 type Pipeline = Parameters<typeof pipeline>;
 
@@ -20,7 +20,6 @@ export async function pipelineWithOutput<O>(
 
   const lastArg = streams[streams.length - 1];
   if (
-    lastArg &&
     typeof lastArg === "object" &&
     !isNodeStream(lastArg) &&
     !isIterable(lastArg)
