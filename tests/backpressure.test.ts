@@ -1,4 +1,4 @@
-import { Duplex } from "node:stream";
+import { Duplex, Writable } from "node:stream";
 import { describe, expect, test } from "vitest";
 import { createMultiDestinationStream } from "../lib/index.js";
 import { tick } from "./helpers.js";
@@ -67,5 +67,91 @@ describe("output backpressure", () => {
 
     expect(total).toBe(3000);
     expect(sum).toBe(3 * ((1000 * 1001) / 2));
+  });
+});
+
+/**
+ * An object-mode Writable whose writes wait until `release` is called, and
+ * that records the chunks it has started on.
+ */
+function heldWritable(highWaterMark: number) {
+  const started: number[] = [];
+  const pending: Array<() => void> = [];
+  const destination = new Writable({
+    objectMode: true,
+    highWaterMark,
+    write(chunk: number, _encoding, callback) {
+      started.push(chunk);
+      pending.push(callback);
+    },
+  });
+
+  return {
+    destination,
+    started,
+    release() {
+      for (const callback of pending.splice(0)) {
+        callback();
+      }
+    },
+  };
+}
+
+describe("input backpressure", () => {
+  test("destinations work in parallel", async () => {
+    const held = new Map<string, ReturnType<typeof heldWritable>>();
+    const stream = createMultiDestinationStream<number>({
+      objectMode: true,
+      getDestinationId: String,
+      createNewDestination(_data, id) {
+        const destination = heldWritable(16);
+        held.set(id, destination);
+        return destination.destination;
+      },
+    });
+
+    stream.write(1);
+    stream.write(2);
+    await tick();
+
+    // both have started before either has finished its chunk
+    expect(held.get("1")?.started).toEqual([1]);
+    expect(held.get("2")?.started).toEqual([2]);
+
+    const done = new Promise((resolve) => stream.on("finish", resolve));
+    stream.end();
+    for (const destination of held.values()) {
+      destination.release();
+    }
+    await done;
+  });
+
+  test("a destination holds at most its highWaterMark, and the stream waits for it to drain", async () => {
+    const held = heldWritable(2);
+    const stream = createMultiDestinationStream<number>({
+      objectMode: true,
+      highWaterMark: 100,
+      getDestinationId: () => "id",
+      createNewDestination: () => held.destination,
+    });
+
+    for (let chunk = 1; chunk <= 10; chunk += 1) {
+      stream.write(chunk);
+    }
+    await tick();
+
+    expect(held.destination.writableLength).toBe(2);
+    expect(stream.writableLength).toBe(9);
+
+    const done = new Promise((resolve) => stream.on("finish", resolve));
+    stream.end();
+    while (held.started.length < 10) {
+      held.release();
+      await tick();
+    }
+    held.release();
+    await done;
+
+    expect(held.started).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 });

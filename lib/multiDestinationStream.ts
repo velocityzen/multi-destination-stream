@@ -117,19 +117,11 @@ export function createMultiDestinationStream<
         return;
       }
 
-      if (!isPromiseLike(destination)) {
+      if (isPromiseLike(destination)) {
+        addWhenCreated(id, destination, data, encoding, callback);
+      } else {
         addAndWrite(id, destination, data, encoding, callback);
-        return;
       }
-
-      destination.then(
-        (created) => {
-          addAndWrite(id, created, data, encoding, callback);
-        },
-        (error: unknown) => {
-          callback(toError(error));
-        },
-      );
     },
 
     final(callback) {
@@ -181,6 +173,25 @@ export function createMultiDestinationStream<
     },
   });
 
+  // Kept out of write: a closure there would make V8 allocate a context for
+  // write's variables on every chunk.
+  function addWhenCreated(
+    id: string,
+    creating: PromiseLike<Destination>,
+    data: I,
+    encoding: BufferEncoding,
+    callback: (error?: Error | null) => void,
+  ) {
+    creating.then(
+      (created) => {
+        addAndWrite(id, created, data, encoding, callback);
+      },
+      (error: unknown) => {
+        callback(toError(error));
+      },
+    );
+  }
+
   function addAndWrite(
     id: string,
     destination: Destination,
@@ -227,26 +238,58 @@ export function createMultiDestinationStream<
     });
   }
 
+  // The next chunk is accepted once the destination has buffered this one,
+  // or once it drains when its buffer is full, so destinations work in
+  // parallel and each holds at most its highWaterMark. A write that fails
+  // later reaches the stream through the destination's 'error' event; a write
+  // to a destination destroyed without an error returns false and finds it
+  // closed below. Writes take no callback, which spares Node a tick per write.
   function writeTo(
     destination: Destination,
     data: I,
     encoding: BufferEncoding,
     callback: (error?: Error | null) => void,
   ) {
+    let accepted: boolean;
     try {
       const chunk = toDestinationChunk(destination, data);
       // object-mode streams pass "buffer" or the default encoding through
       // with any chunk; only a string's own encoding means anything here
-      if (typeof chunk === "string" && Buffer.isEncoding(encoding)) {
-        destination.write(chunk, encoding, callback);
-      } else {
-        destination.write(chunk, callback);
-      }
+      accepted =
+        typeof chunk === "string" && Buffer.isEncoding(encoding)
+          ? destination.write(chunk, encoding)
+          : destination.write(chunk);
     } catch (error) {
       // toDestinationChunk refused the chunk, or the destination's write
-      // threw before calling back
+      // threw
       callback(toError(error));
+      return;
     }
+
+    if (accepted) {
+      callback();
+    } else {
+      waitForDrain(destination, callback);
+    }
+  }
+
+  // Kept out of writeTo for the same reason as addWhenCreated.
+  function waitForDrain(
+    destination: Destination,
+    callback: (error?: Error | null) => void,
+  ) {
+    const onDrain = () => {
+      stopWaiting();
+      callback();
+    };
+    // the destination failed or was destroyed before it drained; one ended
+    // by someone else has still processed the chunk
+    const stopWaiting = finished(destination, { readable: false }, (error) => {
+      destination.off("drain", onDrain);
+      stopWaiting();
+      callback(error);
+    });
+    destination.once("drain", onDrain);
   }
 
   // the output ends once every destination has finished and every readable

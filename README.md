@@ -105,12 +105,14 @@ The generics:
 
 #### Backpressure
 
-- A chunk is accepted once its destination has processed it.
+- A chunk is accepted once its destination has buffered it, so destinations work in parallel. When a destination's buffer reaches its `highWaterMark`, the stream accepts nothing more until that destination drains.
 - A Duplex destination is paused while the stream's output buffer is full, so read the output (pipe it on, or use `pipelineWithOutput`), or Duplex destinations stall once their buffers fill.
 
 #### Errors
 
-The first error destroys the stream and every destination: an error from a destination, a throwing `getDestinationId`, a throwing or rejecting `createNewDestination`, or a chunk a byte-mode destination can't take. A destination created after the stream was destroyed is destroyed right away.
+The first error destroys the stream and every destination: an error from a destination, a destination closed before the input ends, a throwing `getDestinationId`, a throwing or rejecting `createNewDestination`, or a chunk a byte-mode destination can't take. A destination created after the stream was destroyed is destroyed right away.
+
+When `getDestinationId` or `createNewDestination` fails, no later chunk is routed. A destination's own error arrives once that destination reports it, so by then other destinations, and the failing one's buffer, may hold later chunks.
 
 Destinations stay open until the input ends, one per id. With many ids, mind open file descriptors.
 

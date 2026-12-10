@@ -223,6 +223,48 @@ describe("errors", () => {
     await expect(pipeline(source([1]), stream)).rejects.toThrow("write threw");
   });
 
+  test("a destination destroyed while the stream waits for it to drain fails the pipeline", async () => {
+    // takes one chunk and never finishes it
+    const destination = new Writable({
+      objectMode: true,
+      highWaterMark: 1,
+      write() {
+        destination.destroy();
+      },
+    });
+    const stream = createMultiDestinationStream<number>({
+      objectMode: true,
+      getDestinationId: String,
+      createNewDestination: () => destination,
+    });
+
+    await expect(pipeline(source([1, 1]), stream)).rejects.toThrow(
+      "Premature close",
+    );
+    expect(destination.destroyed).toBe(true);
+  });
+
+  test("a write to a destination destroyed without an error fails the stream", async () => {
+    const received: Received<number> = new Map();
+    const destination = recordingWritable(received, "1");
+    const stream = createMultiDestinationStream<number>({
+      objectMode: true,
+      getDestinationId: String,
+      createNewDestination: () => destination,
+    });
+    const error = new Promise<Error>((resolve) => {
+      stream.on("error", resolve);
+    });
+
+    stream.write(1);
+    await tick();
+    destination.destroy();
+    stream.write(1);
+
+    expect((await error).message).toBe("Premature close");
+    expect(received.get("1")).toEqual([1]);
+  });
+
   test("errors reach the stream's own listeners outside pipeline", async () => {
     const stream = createMultiDestinationStream<number>({
       objectMode: true,

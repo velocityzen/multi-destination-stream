@@ -116,11 +116,15 @@ export function drawPlan(tc: TestCase, kinds: readonly Kind[]): Plan {
   };
 }
 
-/** What a destination saw: the chunks written to it and whether it ended. */
+/**
+ * What a destination saw: the chunks written to it, and the most chunks it
+ * held at once, written but not yet processed.
+ */
 export interface Record {
   id: string;
   received: Chunk[];
   destination: Duplex | Writable;
+  peakBuffered: number;
 }
 
 /** A summary destination's single output. */
@@ -217,7 +221,22 @@ export function buildDestination(
     }
   }
 
-  records.set(id, { id, received, destination });
+  const record: Record = { id, received, destination, peakBuffered: 0 };
+  const write = destination.write.bind(destination) as (
+    ...args: unknown[]
+  ) => boolean;
+  (destination as { write: (...args: unknown[]) => boolean }).write = (
+    ...args
+  ) => {
+    const accepted = write(...args);
+    record.peakBuffered = Math.max(
+      record.peakBuffered,
+      destination.writableLength,
+    );
+    return accepted;
+  };
+
+  records.set(id, record);
   return destination;
 }
 

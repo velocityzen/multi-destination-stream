@@ -26,8 +26,11 @@ import {
 
 // Property 3 of MM-1263: one failure injected anywhere fails the pipeline
 // with that error, within the deadline. Afterwards every destination the
-// stream created is destroyed, the stream is destroyed, and no destination
-// received a chunk from after the failure.
+// stream created is destroyed and the stream is destroyed. When the stream
+// sees the failure itself (the source, getDestinationId, createNewDestination),
+// no destination received a chunk from after it. A destination's own write or
+// flush failure is seen only once the destination reports it, and destinations
+// buffer chunks ahead (MM-1237), so later chunks may have reached them by then.
 
 type Failure =
   | "source"
@@ -36,6 +39,14 @@ type Failure =
   | "createThrows"
   | "write"
   | "final";
+
+/** The failures the stream sees before it routes the next chunk. */
+const routingStops = new Set<Failure>([
+  "source",
+  "getDestinationId",
+  "createRejects",
+  "createThrows",
+]);
 
 const failures = gs.sampledFrom<Failure>([
   "source",
@@ -162,6 +173,9 @@ describe("failures", () => {
           record.destination.destroyed,
           () => `${show(record.id)} wasn't destroyed`,
         );
+        if (!routingStops.has(failure)) {
+          continue;
+        }
         for (const chunk of record.received) {
           check(
             chunk.seq <= at,
@@ -206,6 +220,6 @@ function failingFinal(
       });
     },
   });
-  records.set(id, { id, received, destination });
+  records.set(id, { id, received, destination, peakBuffered: 0 });
   return destination;
 }

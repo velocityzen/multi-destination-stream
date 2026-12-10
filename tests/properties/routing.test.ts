@@ -78,11 +78,18 @@ describe("routing", () => {
                 pipelineWithOutput<unknown>(Readable.from(chunks), stream),
               );
 
-        // every destination had finished when the pipeline resolved
+        // every destination had finished when the pipeline resolved, and
+        // never held more than its highWaterMark
         for (const record of records.values()) {
           check(
             record.destination.writableFinished,
             () => `${show(record.id)} hadn't finished`,
+          );
+          const limit = record.destination.writableHighWaterMark;
+          check(
+            record.peakBuffered <= limit,
+            () =>
+              `${show(record.id)} held ${record.peakBuffered} chunks, over its highWaterMark of ${limit}`,
           );
         }
 
