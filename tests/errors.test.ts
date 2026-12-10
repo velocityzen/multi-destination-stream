@@ -127,6 +127,33 @@ describe("errors", () => {
     }
   });
 
+  test("nothing is routed after a write fails synchronously", async () => {
+    const received: Received<number> = new Map();
+    const stream = createMultiDestinationStream<number>({
+      objectMode: true,
+      getDestinationId(data) {
+        if (data === 1) {
+          throw new Error("no id");
+        }
+        return "all";
+      },
+      createNewDestination: (_data, id) => recordingWritable(received, id),
+    });
+    const errors: Error[] = [];
+    stream.on("error", (error) => errors.push(error));
+
+    // buffered together, so Node writes them in one go
+    stream.cork();
+    for (const chunk of [0, 1, 2, 3]) {
+      stream.write(chunk);
+    }
+    stream.uncork();
+    await tick(2);
+
+    expect(received.get("all")).toEqual([0]);
+    expect(errors.map((error) => error.message)).toEqual(["no id"]);
+  });
+
   test("a destination error fails the pipeline and destroys the others", async () => {
     const destinations: Writable[] = [];
     const stream = createMultiDestinationStream<number>({

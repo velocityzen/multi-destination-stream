@@ -92,6 +92,14 @@ export function createMultiDestinationStream<
     allowHalfOpen: true,
 
     write(data: I, encoding, callback) {
+      // After a write fails synchronously, Node goes on writing the buffered
+      // chunks until the error destroys the stream on the next tick. Route
+      // none of them.
+      if (stream.errored) {
+        callback(stream.errored);
+        return;
+      }
+
       let id: ID;
       let destination: Destination | PromiseLike<Destination> | undefined;
 
